@@ -105,7 +105,7 @@ struct MonitorView: View {
     // MARK: - Metrics Grid (Strata MetricCards + Swift Charts)
 
     private var metricsGrid: some View {
-        let lastReq = (model.state?.requests ?? []).last
+        let lastReq = (model.state?.requests ?? []).first
         let decodeVal = lastReq?.decodeTps.map { String(format: "%.1f", $0) } ?? "—"
         let prefillStr = lastReq?.prefillTps.map { String(format: "%.0f tok/s", $0) } ?? "—"
         let ttftStr = lastReq?.ttftS.map { String(format: "TTFT %.2fs", $0) } ?? "—"
@@ -142,7 +142,7 @@ struct MonitorView: View {
                 value: decodeVal,
                 unit: decodeVal == "—" ? "" : "tok/s",
                 subtitle: "\(model.L("Prefill", "提示词")) \(prefillStr) · \(ttftStr)",
-                spark: (model.state?.requests ?? []).suffix(20).map { $0.decodeTps },
+                spark: Array((model.state?.requests ?? []).prefix(20).reversed()).map { $0.decodeTps },
                 color: Strata.accent,
                 fill: true,
                 waitingLabel: waiting
@@ -353,7 +353,7 @@ struct MonitorView: View {
     // MARK: - Recent Requests Table
 
     private var requestsCard: some View {
-        let reqs = Array((model.state?.requests ?? []).reversed().prefix(15))
+        let reqs = Array((model.state?.requests ?? []).prefix(15))
         return InfoCard(title: model.L("Recent Requests", "最近推理请求"), systemImage: "list.bullet.rectangle", trailing: "\(reqs.count)") {
             if reqs.isEmpty {
                 Text(model.L("No completed requests yet.", "尚无已完成的推理请求。"))
@@ -384,8 +384,8 @@ struct MonitorView: View {
                     ForEach(Array(reqs.enumerated()), id: \.offset) { _, r in
                         HStack {
                             Text(r.time ?? "—").frame(width: 72, alignment: .leading)
-                            Text(r.status ?? "ok")
-                                .foregroundStyle((r.status ?? "ok") == "ok" ? Strata.accent : Strata.bad)
+                            Text(r.status ?? "done")
+                                .foregroundStyle(requestStatusColor(r.status))
                                 .frame(width: 68, alignment: .leading)
                             Text(inputCell(r)).frame(width: 96, alignment: .trailing)
                             Text(r.output.map { Fmt.number($0) } ?? "—").frame(width: 66, alignment: .trailing)
@@ -407,6 +407,14 @@ struct MonitorView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func requestStatusColor(_ status: String?) -> Color {
+        switch (status ?? "done").lowercased() {
+        case "done", "ok": return Strata.accent
+        case "length", "cancelled": return Strata.warn
+        default: return Strata.bad
         }
     }
 

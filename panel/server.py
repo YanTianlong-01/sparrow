@@ -30,7 +30,7 @@ import memory  # noqa: E402
 import agents  # noqa: E402
 import updater  # noqa: E402
 
-SPARROW_VERSION = "1.1.2"
+SPARROW_VERSION = "1.1.3"
 RELEASE_FILE = ROOT / "release.json"
 if RELEASE_FILE.is_file():
     try:
@@ -243,8 +243,18 @@ DONE = re.compile(
     r"(?: · TTFT ([\d.]+)s)?(?: · ([\d.]+) tok/s)?"
 )
 STARTED = re.compile(r"Started · request (\d+) · input ([\d,]+) · cached ([\d,]+)")
-FIRST_TOKEN = re.compile(r"TTFT of request (\d+):")
+FIRST_TOKEN = re.compile(r"TTFT of request (\d+):(?:.*?own prefill ([\d.]+))?")
 ENDED = re.compile(r"(Cancel\w*|Abandon\w*|Disconnect\w*|Fail\w*|Error|Timed out) · request (\d+)", re.I)
+
+active_reqs: dict[int, dict] = {}
+
+
+def _sync_engine_active():
+    if not active_reqs:
+        engine["active"] = None
+    else:
+        latest_id = max(active_reqs.keys())
+        engine["active"] = active_reqs[latest_id]
 
 
 def expert_counts(st):
@@ -260,7 +270,9 @@ def parse_line(line, st=None):
         inp, cached, out = num(inp), num(cached), int(num(out))
         ttft = float(ttft_s) if ttft_s is not None else None
         tps = float(tps_s) if tps_s is not None else None
-        act = engine["active"] if engine["active"] and engine["active"]["id"] == rid_i else {}
+        act = active_reqs.pop(rid_i, {})
+        if not act and engine["active"] and engine["active"]["id"] == rid_i:
+            act = engine["active"]
         hit = None
         c0, c1 = act.get("experts"), expert_counts(st)
         if c0 and c1 and c1[1] > c0[1]:
@@ -277,6 +289,9 @@ def parse_line(line, st=None):
             duration_s = round(time.time() - act["since"], 1)
         else:
             duration_s = None
+        prefill_s = act.get("own_prefill_s")
+        if prefill_s is None or prefill_s <= 0:
+            prefill_s = ttft
         requests.appendleft({
             "time": time.strftime("%H:%M:%S"),
             "id": rid_i,
@@ -286,47 +301,59 @@ def parse_line(line, st=None):
             "output": out,
             "ttft_s": ttft,
             "decode_tps": tps,
-            "prefill_tps": round((inp - cached) / ttft, 1) if ttft is not None and ttft > 0 else None,
+            "prefill_tps": round((inp - cached) / prefill_s, 1) if prefill_s is not None and prefill_s > 0 else None,
             "hit": hit,
             "duration_s": duration_s,
         })
-        if not engine["active"] or engine["active"]["id"] == rid_i:
-            engine["active"] = None
+        _sync_engine_active()
         return
     m = STARTED.search(line)
     if m:
-        engine["active"] = {
-            "id": int(m.group(1)),
+        rid_i = int(m.group(1))
+        active_reqs[rid_i] = {
+            "id": rid_i,
             "input": int(num(m.group(2))),
             "cached": int(num(m.group(3))),
             "since": time.time(),
             "phase": "reading",
             "experts": expert_counts(st),
         }
+        _sync_engine_active()
         return
     m = FIRST_TOKEN.search(line)
-    if m and engine["active"] and engine["active"]["id"] == int(m.group(1)):
-        engine["active"].update(phase="generating", first_token_at=time.time())
+    if m:
+        rid_i = int(m.group(1))
+        a = active_reqs.get(rid_i)
+        if a is not None:
+            a.update(phase="generating", first_token_at=time.time())
+            if m.group(2) is not None:
+                try:
+                    a["own_prefill_s"] = float(m.group(2)) / 1000.0
+                except ValueError:
+                    pass
+            _sync_engine_active()
         return
     m = ENDED.search(line)
-    if m and engine["active"] and engine["active"]["id"] == int(m.group(2)):
-        a = engine["active"]
-        reason = m.group(1).lower()
-        status = "error" if reason.startswith(("error", "fail")) else "cancelled"
-        requests.appendleft({
-            "time": time.strftime("%H:%M:%S"),
-            "id": a["id"],
-            "status": status,
-            "input": a["input"],
-            "cached": a["cached"],
-            "output": None,
-            "ttft_s": None,
-            "decode_tps": None,
-            "prefill_tps": None,
-            "hit": None,
-            "duration_s": round(time.time() - a["since"], 1),
-        })
-        engine["active"] = None
+    if m:
+        rid_i = int(m.group(2))
+        a = active_reqs.pop(rid_i, None)
+        if a is not None:
+            reason = m.group(1).lower()
+            status = "error" if reason.startswith(("error", "fail")) else "cancelled"
+            requests.appendleft({
+                "time": time.strftime("%H:%M:%S"),
+                "id": a["id"],
+                "status": status,
+                "input": a["input"],
+                "cached": a["cached"],
+                "output": None,
+                "ttft_s": None,
+                "decode_tps": None,
+                "prefill_tps": None,
+                "hit": None,
+                "duration_s": round(time.time() - a["since"], 1),
+            })
+            _sync_engine_active()
 
 
 def reader(proc):
@@ -898,6 +925,7 @@ def do_cancel_download():
             cleaned_bytes=freed,
             message=f"Cancelled; removed {freed / (1 << 20):.1f} MiB of partial files." if freed > 0 else "Download cancelled.",
         )
+        active_reqs.clear()
         engine.update(state="unloaded", proc=None, budget=None, active=None, error=None)
     add_log(f"== panel: download cancelled, cleaned {freed / (1 << 20):.1f} MiB residue")
     return True, freed, download["message"]
@@ -1087,6 +1115,7 @@ def do_load(cfg):
             active=None,
             log_file=str(LOG_DIR / f"sparrow-panel-{time.strftime('%Y%m%d-%H%M')}.log"),
         )
+        active_reqs.clear()
         requests.clear()
     threading.Thread(target=load_worker, args=(cfg,), daemon=True).start()
     return True, "Loading engine..."
@@ -1107,6 +1136,7 @@ def do_unload():
     add_log("== panel: unloading")
     stop_proc(proc)
     with lock:
+        active_reqs.clear()
         engine.update(state="unloaded", proc=None, budget=None, active=None)
     add_log("== panel: unloaded")
     return True, "Unloaded"
@@ -1215,6 +1245,7 @@ def sampler():
                     if not (st.get("active_requests") or []):
                         idle_polls += 1
                         if idle_polls >= 2:
+                            active_reqs.clear()
                             engine["active"] = None
                             idle_polls = 0
                     else:

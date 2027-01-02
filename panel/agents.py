@@ -50,7 +50,7 @@ def build_dsh_entries(base_url: str, model_id: str, context_tokens: int) -> list
                                 "reasoningEfforts": {
                                     "off": "none",
                                     "low": "low",
-                                    "medium": "high",
+                                    "medium": "medium",
                                     "high": "high",
                                 },
                             }
@@ -95,7 +95,7 @@ def render_dsh_yaml(base_url: str, model_id: str, context_tokens: int) -> str:
         f"            reasoningEfforts:\n"
         f"              off: none\n"
         f"              low: low\n"
-        f"              medium: high\n"
+        f"              medium: medium\n"
         f"              high: high\n"
         f"- id: agent-default-model\n"
         f"  config:\n"
@@ -127,7 +127,8 @@ def _merge_dsh_yaml(existing_text: str, base_url: str, model_id: str, context_to
                     merged.append({**item, "config": cfg})
                     seen.add("llm-pi-ai")
                 elif isinstance(item, dict) and item.get("id") == "agent-default-model":
-                    merged.append(by_id["agent-default-model"])
+                    cfg = {**dict(item.get("config") or {}), **by_id["agent-default-model"]["config"]}
+                    merged.append({**item, "config": cfg})
                     seen.add("agent-default-model")
                 else:
                     merged.append(item)
@@ -154,6 +155,19 @@ def _update_credentials_yaml(cred_path: Path, api_key: str) -> str:
     return updated
 
 
+def _dsh_patch_targets(home: Path) -> list[Path]:
+    """Return global cordis.patch.yml plus any existing profile patch files (desktop, web, etc.)."""
+    targets = [home / "cordis.patch.yml"]
+    profiles_dir = home / "profiles"
+    if profiles_dir.is_dir():
+        for prof in sorted(profiles_dir.iterdir()):
+            if not prof.is_dir() or prof.name == "node_modules":
+                continue
+            if (prof / "cordis.patch.yml").exists() or (prof / "cordis.yml").exists():
+                targets.append(prof / "cordis.patch.yml")
+    return targets
+
+
 def apply_dsh_setup(
     base_url: str,
     model_id: str,
@@ -163,42 +177,57 @@ def apply_dsh_setup(
     dry_run: bool = False,
 ) -> dict:
     home = Path(dsh_home or os.environ.get("DSH_HOME") or "~/.dsh").expanduser()
-    patch_path = home / "cordis.patch.yml"
+    targets = _dsh_patch_targets(home)
+    patch_path = targets[0]
     cred_path = home / ".credentials.yaml"
-    existing = patch_path.read_text(encoding="utf-8") if patch_path.exists() else ""
-    merged = _merge_dsh_yaml(existing, base_url, model_id, context_tokens)
     cred_text = _update_credentials_yaml(cred_path, api_key)
 
-    backup_path = ""
+    backups: list[str] = []
+    written_paths: list[str] = []
+    primary_merged = ""
+    ts = time.strftime("%Y%m%d-%H%M%S")
+
+    for idx, target in enumerate(targets):
+        existing = target.read_text(encoding="utf-8") if target.exists() else ""
+        merged = _merge_dsh_yaml(existing, base_url, model_id, context_tokens)
+        if idx == 0:
+            primary_merged = merged
+        written_paths.append(str(target))
+        if not dry_run:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                bak = target.parent / f"cordis.patch.yml.bak-{ts}"
+                bak.write_text(existing, encoding="utf-8")
+                backups.append(str(bak))
+            tmp_patch = target.parent / ".cordis.patch.yml.tmp"
+            tmp_patch.write_text(merged, encoding="utf-8")
+            os.replace(tmp_patch, target)
+
     if not dry_run:
         home.mkdir(parents=True, exist_ok=True)
-        if patch_path.exists():
-            ts = time.strftime("%Y%m%d-%H%M%S")
-            bak = home / f"cordis.patch.yml.bak-{ts}"
-            bak.write_text(existing, encoding="utf-8")
-            backup_path = str(bak)
-        tmp_patch = home / ".cordis.patch.yml.tmp"
-        tmp_patch.write_text(merged, encoding="utf-8")
-        os.replace(tmp_patch, patch_path)
-
         tmp_cred = home / "..credentials.yaml.tmp"
         tmp_cred.write_text(cred_text, encoding="utf-8")
         os.chmod(tmp_cred, 0o600)
         os.replace(tmp_cred, cred_path)
         os.chmod(cred_path, 0o600)
 
+    extra_profiles = [t.parent.name for t in targets[1:]]
+    extra_note = f" + profiles/{', '.join(extra_profiles)}" if extra_profiles else ""
+    backup_path = backups[0] if backups else ""
     return {
         "ok": True,
         "agent": "dsh",
         "dry_run": dry_run,
         "path": str(patch_path),
+        "paths": written_paths,
         "cred_path": str(cred_path),
         "backup": backup_path,
-        "preview": merged,
+        "backups": backups,
+        "preview": primary_merged,
         "message": (
-            f"Dry run: would write {patch_path}"
+            f"Dry run: would write {patch_path}{extra_note}"
             if dry_run
-            else f"Wrote {patch_path}" + (f" (backup: {Path(backup_path).name})" if backup_path else "")
+            else f"Wrote {patch_path}{extra_note}" + (f" (backup: {Path(backup_path).name})" if backup_path else "")
         ),
     }
 
