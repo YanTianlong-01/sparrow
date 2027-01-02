@@ -12,7 +12,7 @@ struct UpdateView: View {
         detail?.state ?? compact?.state ?? "idle"
     }
     private var currentVer: String {
-        detail?.currentVersion ?? compact?.currentVersion ?? model.state?.version ?? "1.1.3"
+        detail?.currentVersion ?? compact?.currentVersion ?? model.state?.version ?? "1.1.4"
     }
     private var latestVer: String {
         detail?.latestVersion ?? compact?.latestVersion ?? ""
