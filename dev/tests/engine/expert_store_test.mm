@@ -2012,7 +2012,9 @@ int streamedGuests(MetalBackend &backend, const MoeShape &shape, const std::file
 // rows run on it bitwise as on every expert.
 int streamedFewerSlotsThanExperts(MetalBackend &backend, const std::filesystem::path &directory) {
   constexpr MoeShape shape{256, 256, 4, 256};
-  constexpr uint32_t least = 256 - 32 * 4 / 2;
+  // Half of the 16-row staging area holds guests. Keep the loan below one
+  // chunk so this case exercises the minimum store even for the smallest layout.
+  constexpr uint32_t least = shape.experts - 16 * shape.expertsPerToken / 2;
   std::mt19937 rng(257);
   std::vector<Model> models;
   StreamedBlocks blocks;
@@ -2029,7 +2031,7 @@ int streamedFewerSlotsThanExperts(MetalBackend &backend, const std::filesystem::
     blocks.checks.push_back(file.blocks.checks.front());
   }
   ExpertStoreOptions options{
-      .memoryBytes = ExpertStore::minimumBytes(blocks, shape), .readers = readers(), .loanBytes = 4 << 20};
+      .memoryBytes = ExpertStore::minimumBytes(blocks, shape), .readers = readers(), .loanBytes = 64 << 10};
   ExpertStore store(backend, blocks, shape, options);
   int failures = store.stats().slots != models.size() * least;
   std::vector<BlockMoeWeights> streamed;

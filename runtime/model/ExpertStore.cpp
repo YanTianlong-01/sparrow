@@ -172,6 +172,14 @@ uint32_t cycleExperts(ops::MoeShape shape) noexcept {
 // The most rows whose routes of the next block the GPU predicts: more route most experts, whom the prompts' counts tell
 // as well without a second pass of the router.
 uint32_t predictingRows(ops::MoeShape shape) noexcept { return std::max(kCycleRows, shape.experts); }
+
+int decodeAheadCap() {
+  static const int cap = [] {
+    const char *value = std::getenv("SPLASH_AHEAD_CAP");
+    return value ? std::atoi(value) : 1;
+  }();
+  return cap;
+}
 // At least two places: a round of a load of more rows than kCycleRows stages one half.
 Places stagingOf(const Geometry &g, ops::MoeShape shape) { return {g.placeBytes, std::max(2u, cycleExperts(shape))}; }
 
@@ -411,7 +419,7 @@ struct ExpertStore::Impl {
   }
   void readPiece(const Group &group, const Piece &piece, bool cached = false) const;
   void stage(uint32_t block, uint32_t capacity, uint32_t room, ExpertStoreStats::Use &use, bool decode);
-  std::span<const uint32_t> likelyExperts(uint32_t block, const RoutedRows &routed);
+  std::span<const uint32_t> likelyExperts(uint32_t block, const RoutedRows &routed, bool single);
   void planAhead(uint32_t block, std::span<const uint32_t> experts, ExpertStoreStats::Use &use, uint32_t rows);
   void startAhead();
   void countAhead(size_t group, size_t from, size_t to);
@@ -780,7 +788,7 @@ void ExpertStore::Impl::stage(uint32_t index, uint32_t capacity, uint32_t room, 
 
 // The likeliest first: by summed routing weight where a step's rows predicted the block's routes, else by the prompts'
 // loads that routed each.
-std::span<const uint32_t> ExpertStore::Impl::likelyExperts(uint32_t index, const RoutedRows &routed) {
+std::span<const uint32_t> ExpertStore::Impl::likelyExperts(uint32_t index, const RoutedRows &routed, bool single) {
   predictionOrder.clear();
   if (!routed.rows) {
     for (uint32_t expert = 0; expert < shape.experts; ++expert) predictionOrder.push_back(expert);
@@ -804,6 +812,24 @@ std::span<const uint32_t> ExpertStore::Impl::likelyExperts(uint32_t index, const
       }
       sum += weights[at];
     }
+  }
+  if (single) {
+    // For one read, a strict maximum preserves the stable sort's first tie.
+    uint32_t best = kNoSlot;
+    for (const uint32_t expert : predictionOrder) {
+      if (blocks[index].slot[expert] == kNoSlot &&
+          (best == kNoSlot || predictionSum[expert] > predictionSum[best])) best = expert;
+    }
+    // A speculative SSD read should carry at least one route's mean weight.
+    // Keep on-demand loads unchanged when even the best missing route is weak.
+    float total = 0;
+    for (const uint32_t expert : predictionOrder) total += predictionSum[expert];
+    if (best != kNoSlot && predictionSum[best] * shape.expertsPerToken * routed.rows < total)
+      best = kNoSlot;
+    for (const uint32_t expert : predictionOrder) predictionSum[expert] = -1;
+    predictionOrder.clear();
+    if (best != kNoSlot) predictionOrder.push_back(best);
+    return predictionOrder;
   }
   std::ranges::stable_sort(predictionOrder, std::ranges::greater{},
                            [&](uint32_t expert) { return predictionSum[expert]; });
@@ -1225,13 +1251,12 @@ void ExpertStore::Impl::load(uint32_t index, LoadUse loadUse, uint32_t rows, std
              staged.size() + std::min<size_t>(aheadReach, shape.experts - blocks[index + 1].resident))) {
       // Sparrow (Stage C1): SPLASH_AHEAD_CAP=N limits decode read-ahead to top
       // N predicted uncached experts (default 1 = Splash 1.9.2+; 0 = unlimited; < 0 = off).
-      static const int aheadCap = [] {
-        const char *v = std::getenv("SPLASH_AHEAD_CAP");
-        return v ? std::atoi(v) : 1;
-      }();
-      if (loadUse != LoadUse::Decode || aheadCap >= 0) {
+      const int aheadCap = decodeAheadCap();
+      if (loadUse == LoadUse::Decode && aheadCap == 1 && routed.rows) {
+        planAhead(index + 1, likelyExperts(index + 1, routed, true), use, rows);
+      } else if (loadUse != LoadUse::Decode || aheadCap >= 0) {
         std::vector<uint32_t> experts;
-        for (const uint32_t expert : likelyExperts(index + 1, routed)) {
+        for (const uint32_t expert : likelyExperts(index + 1, routed, false)) {
           if (blocks[index + 1].slot[expert] != kNoSlot) continue;
           experts.push_back(expert);
           if (loadUse == LoadUse::Decode && aheadCap > 0 && static_cast<int>(experts.size()) >= aheadCap) break;
@@ -1536,7 +1561,8 @@ void ExpertStore::addLoad(metal::CommandGraph &graph, std::span<const ops::MoeLo
   const uint64_t routable = impl.routable(rows);
   const uint32_t rounds = impl.rounds(size, rows);
   Impl::RoutedRows routed;
-  if (parts.size() == 1 && rows <= predictingRows(shape) && impl.nextStreams(block)) {
+  if (parts.size() == 1 && rows <= predictingRows(shape) && impl.nextStreams(block) &&
+      (use != LoadUse::Decode || decodeAheadCap() >= 0)) {
     const ops::MoeBuffers &step = *parts.front().buffers;
     routed = {rows, step.lanes, step.laneRows};
     const Impl::Block &next = impl.blocks[block + 1];

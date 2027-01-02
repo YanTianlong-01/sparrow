@@ -896,8 +896,8 @@ public:
     }
 
 private:
-    // Longer than the GPU work between two decode steps, so that those are taken up without blocking on the event.
-    static constexpr auto kHostStepSpin = std::chrono::milliseconds(5);
+    // Catch short handoffs, then let the shared event wake the host during longer GPU work.
+    static constexpr auto kHostStepSpin = std::chrono::microseconds(350);
     // How often a blocked runner looks whether it is stopping.
     static constexpr uint64_t kStopCheckMilliseconds = 10;
 
