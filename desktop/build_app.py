@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "desktop"
-DEFAULT_VERSION = "1.1.4"
+DEFAULT_VERSION = "1.1.5"
 BUNDLE_ID = "io.github.yantianlong.sparrow"
 UPSTREAM_VERSION = "1.9.3-m1"
 

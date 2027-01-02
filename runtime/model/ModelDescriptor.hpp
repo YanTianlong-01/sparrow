@@ -32,8 +32,8 @@ using TargetLayout = std::variant<Qwen3_8Layout, Qwen3_6MoeLayout, Qwen4ExpLayou
 
 // In the order refusals name them.
 inline constexpr std::tuple kFamilies{Qwen3_8Layout{},  Qwen3_6MoeLayout{}, kQwen3_5_122BLayout,  Qwen4ExpLayout{},
-                                      kQwen4_35BLayout, FlintLayout{},      Inkling2LoopLayout{}, MuseGlimmerLayout{},
-                                      NemoChonkLayout{}};
+                                      kQwen4_35BLayout, kAgnes31FlashLayout, FlintLayout{},       Inkling2LoopLayout{},
+                                      MuseGlimmerLayout{}, NemoChonkLayout{}};
 static_assert(std::apply([](const auto &...family) { return ((family.attentionNormMean > 0.0F) && ...); },
                          kFamilies),
               "every family states its attentionNormMean, by which its safetensors checkpoints' norm storage is told");

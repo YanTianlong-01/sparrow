@@ -30,7 +30,7 @@ import memory  # noqa: E402
 import agents  # noqa: E402
 import updater  # noqa: E402
 
-SPARROW_VERSION = "1.1.4"
+SPARROW_VERSION = "1.1.5"
 RELEASE_FILE = ROOT / "release.json"
 if RELEASE_FILE.is_file():
     try:

@@ -70,7 +70,7 @@ struct SettingsView: View {
 
     private var softwareUpdateCard: some View {
         let u = model.state?.update
-        let curVer = u?.currentVersion ?? model.state?.version ?? "1.1.4"
+        let curVer = u?.currentVersion ?? model.state?.version ?? "1.1.5"
         let hasUpd = u?.hasUpdate == true && u?.isSkipped == false
         let stateStr = u?.state ?? "idle"
 
@@ -190,7 +190,7 @@ struct SettingsView: View {
             InfoCard(title: model.L("Model & Engine", "模型与引擎"), systemImage: "shippingbox") {
                 VStack(spacing: 2) {
                     StatRow(label: model.L("Model", "模型"), value: cfg?.model ?? model.state?.model ?? "—")
-                    StatRow(label: model.L("Engine", "引擎版本"), value: "Sparrow v\(model.state?.version ?? "1.1.4")")
+                    StatRow(label: model.L("Engine", "引擎版本"), value: "Sparrow v\(model.state?.version ?? "1.1.5")")
                     StatRow(label: model.L("Routing", "路由策略"), value: routing)
                     StatRow(label: model.L("Context", "上下文上限"), value: st?.contextTokens.map { "\(Fmt.number($0)) tokens" } ?? (cfg?.context ?? "96K"))
                     StatRow(label: model.L("KV Cache", "KV 缓存格式"), value: "\((cfg?.kvFormat ?? "int8").uppercased()) · ThinKV \(cfg?.thinKv ?? true ? "ON" : "OFF")")

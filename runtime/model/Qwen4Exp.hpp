@@ -30,9 +30,9 @@ struct SafetensorsTargetPlan;
 struct SparseRowStoreOptions;
 
 struct Qwen4ExpLayout final : QwenHybridLayout {
-  // Checkpoints of Qwen4-35B-A3B name qwen4_moe_text.
+  // Checkpoints of Qwen4-35B-A3B name qwen4_moe_text; Agnes-3.1-Flash names agnes_moe_text.
   static constexpr std::string_view modelType = "qwen4_exp_text";
-  static constexpr std::array<std::string_view, 1> otherModelTypes{"qwen4_moe_text"};
+  static constexpr std::array<std::string_view, 2> otherModelTypes{"qwen4_moe_text", "agnes_moe_text"};
   static constexpr std::string_view ggufArchitecture = "qwen4exp";
   // The end-of-sequence token cuts an n-gram short; the image token stands at every position of an image.
   uint32_t pleEosToken = stopTokens.ids[0];
@@ -179,13 +179,22 @@ inline constexpr Qwen4ExpLayout kQwen4_35BLayout{
                       .kvFormats = kv::kElementFormats | kv::formatBit(kv::Format::Nvfp4)},
                      "Qwen4-35B-A3B"}};
 
+// Agnes-3.1-Flash: 48-layer qwen4exp (42B-A4.4B + 20B PLE) with the same per-layer geometry as Qwen4-35B-A3B.
+inline constexpr Qwen4ExpLayout kAgnes31FlashLayout = [] {
+  Qwen4ExpLayout layout = kQwen4_35BLayout;
+  layout.layers = 48;
+  layout.family = "Agnes-3.1-Flash";
+  return layout;
+}();
+
 constexpr bool compiledForQwen4Kernels(const Qwen4ExpLayout &layout) {
   return layout.hyperConnections == HYPER_CONNECTION_MAXIMUM_STREAMS &&
          hyper_connection_norm_compiled(layout.hiddenSize) && layout.pleNgram <= NGRAM_EMBEDDING_MAXIMUM_NGRAM &&
          layout.pleHeads() <= NGRAM_EMBEDDING_MAXIMUM_HEADS && layout.indexerHeads == BLOCK_INDEXER_HEADS &&
          layout.indexerHeadDimension == BLOCK_INDEXER_DIMENSION && layout.indexerBlockTokens == BLOCK_INDEXER_BLOCK;
 }
-static_assert(compiledForQwen4Kernels(Qwen4ExpLayout{}) && compiledForQwen4Kernels(kQwen4_35BLayout),
+static_assert(compiledForQwen4Kernels(Qwen4ExpLayout{}) && compiledForQwen4Kernels(kQwen4_35BLayout) &&
+                  compiledForQwen4Kernels(kAgnes31FlashLayout),
               "the hyper-connection, n-gram and QSA kernels are compiled for each Qwen4 family's shape");
 
 // Looped-Qwen4-35B-A3B's loop: layers 12-27 three times a token, 72 applications.

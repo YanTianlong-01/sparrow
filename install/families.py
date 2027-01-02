@@ -177,6 +177,16 @@ FAMILIES = (
         former_drafts=("RadixArk/Qwen4-35B-A3B-Dflash2",),
         tokenizer_release=QWEN4_TOKENIZER,
     ),
+    # 48-layer qwen4exp (Agnes-3.1-Flash); shares Qwen4-35B-A3B's widths and tokenizer.
+    ModelFamily(
+        "Agnes-3.1-Flash",
+        "incoai/Qwen4-35B-A3B-DFlash2",
+        QWEN,
+        QWEN_SAMPLING,
+        loops=True,
+        former_drafts=("RadixArk/Qwen4-35B-A3B-Dflash2",),
+        tokenizer_release=QWEN4_TOKENIZER,
+    ),
     # It has no vision tower.
     ModelFamily("Flint", "incoai/Flint-DFlash2", FLINT, FLINT_SAMPLING, vision=False),
     ModelFamily(
