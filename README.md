@@ -236,7 +236,7 @@ To verify that cache-aware routing (`δ=0.3`) preserves model intelligence while
 Sparrow builds directly on Splash 1.9.2's Metal 4 kernels, DFlash2 speculative decoding, and SSD-streamed MoE architecture, adding targeted optimizations for 16GB Macs (see [docs/sparrow-optimizations.md](docs/sparrow-optimizations.md) for full details):
 
 1. **Lossless Thin-KV NVMe Spilling (`SPLASH_THIN_KV=1`, H1 — Default ON for `>32K`)**
-   Qwen4's 10 full-attention layers already select only top-512 4-token blocks (2,048 tokens) via `QSAIndexer`. Inspired by HorizonKV, Sparrow deduplicates `KvBlockCache` misses across speculative verify rows, shrinks the hot KV block floor from `487 MiB → 162 MiB`, trims resident KV allowance to `4K` + `512`-token hot window, and spills cold KV pages to NVMe — reclaiming **~750+ MiB** for resident MoE experts (**`2,644 → 3,397` slots / 33.2%**) and unlocking **256K context** on 16GB Macs while keeping **100% bit-exact per-step `QSAIndexer` attention** (93%–95.6% hot KV hit rate).
+   Qwen4's 10 full-attention layers already select only top-512 4-token blocks (2,048 tokens) via `QSAIndexer`. Inspired by HorizonKV, Sparrow deduplicates `KvBlockCache` misses across speculative verify rows, trims the hot KV block floor from upstream's 24 rows (`487 MiB`) to the exact 16-row worst-case verify bound (**`325 MiB`**, mathematically overflow-proof), narrows resident KV allowance to `4K` + `512`-token hot window, and spills cold KV pages to NVMe — reclaiming **~600 MiB** for resident MoE experts and unlocking **256K context** on 16GB Macs while keeping **100% bit-exact per-step `QSAIndexer` attention**.
 2. **Prefill↔Decode 1:1 Memory Borrowing (`SPLASH_PREFILL_SWAP=1`, Stage B3)**
    During decode, large prefill-only scratch buffers (`~463 MiB`) sit idle. Sparrow releases prefill-only buffers (keeping tiny RoPE tables in `DecodeArena`) and lends that exact budget 1:1 to `ExpertStore` as decode-only elastic expert slots — stacking cleanly with H1 to lift resident decode experts by **+490 slots** with **zero extra peak RAM** (while guarding `ReplyDraft` under macOS memory pressure).
 3. **Persistent Cold Sessions (`--persistent-cache`, H2 — Default ON in Web Panel)**
@@ -265,7 +265,7 @@ Sparrow builds directly on Splash 1.9.2's Metal 4 kernels, DFlash2 speculative d
 | `SPLASH_CACHE_PREDICT` | `0` (CLI) / `1` (Panel) | Set to `1` alongside `SPLASH_CACHE_DELTA > 0` so read-ahead prediction matches cache-aware routing. |
 | `SPLASH_PREFILL_SWAP` | `1` | Stage B3 prefill-scratch ↔ decode expert-cache 1:1 memory borrowing (`0` to disable). |
 | `SPLASH_THIN_KV` | `1` (`>32K`) | H1 lossless thin-KV NVMe spill (`0` to keep all KV resident, `1` to force on even `≤32K`). |
-| `SPLASH_THIN_KV_ROWS` | `6` | Hot KV block cache floor rows when `SPLASH_THIN_KV` is active (`6` ≈ `162 MiB`). |
+| `SPLASH_THIN_KV_ROWS` | `16` | Hot KV block cache floor rows when `SPLASH_THIN_KV` is active (`16`–`24`; default `16` ≈ `325 MiB`, exact 16-row verify upper bound; values `< 16` clamp up to `16`). |
 | `SPLASH_COPY_TRACK` | `2` | PM1 change-tracking copy-drafting (`0` = stock lookup, `1` = edit bridging, `2` = bridging + substitution learning; 100% bit-exact). |
 | `SPLASH_LAYER_TOPK` | unset (`8`) | PM3 optional decode-only per-layer routed experts cap (e.g. `6` or `0-3:8,4-35:6,36-39:8`; lossy speed mode, keep unset for coding/reasoning). |
 | `SPLASH_AHEAD_CAP` | `1` | Max decode read-ahead layers (`1` is fastest and lowest SSD wear on 16GB Macs). |
@@ -275,7 +275,7 @@ Sparrow builds directly on Splash 1.9.2's Metal 4 kernels, DFlash2 speculative d
 
 Sparrow supports customizable KV cache precision via `--kv-format` (CLI) or **Settings → KV cache format** in the Web Panel:
 
-- **`int8` (default)**: Best balance of speed and precision across all models; with **H1 thin-KV** active, hot KV stays at ~`162 MiB` even at 96K–256K.
+- **`int8` (default)**: Best balance of speed and precision across all models; with **H1 thin-KV** active, hot KV stays at ~`325 MiB` even at 96K–256K.
 - **`nvfp4` (`Qwen4-35B-A3B` native 4-bit KV)**: Matches the 4-bit KV format Qwen4 was trained with (`6,400 B/tok` vs `11,040 B/tok` for `int8`, ~**1.7×** more context per GB, useful for ultra-long 128K–256K+ workloads).
 - **`q4_gs32_zpf16`**: Native 4-bit KV format for `Muse Glimmer 1.5`.
 - **`bf16`**: Full 16-bit precision KV cache (~2× memory vs `int8`).

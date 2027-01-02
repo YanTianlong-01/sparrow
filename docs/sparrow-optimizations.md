@@ -41,7 +41,7 @@ All engine changes are exported cleanly in [patches/sparrow-1.9.2.patch](../patc
 
 ### E. H1 — Lossless Thin-KV NVMe Spilling (`SPLASH_THIN_KV=1` default for `>32K`, inspired by `ashhart/HKV`)
 - Files: `Model.hpp`, `ModelDescriptor.mm`, `KvBlockCache.cpp`, `StreamedMemoryPlan.cpp`, `NativeArguments.cpp`.
-- Deduplicates `KvBlockCache` miss keys across speculative verify rows before checking slot capacity, compacts `SparseKvShape::cacheRows` from `24` rows (`487 MiB`) → `6` rows (`162 MiB`), trims resident KV allowance to `4K` + `512`-token hot window, and stacks cleanly with Stage B3 (`expertLentBytes=0`, `expertFloorShare=1.0`).
+- Deduplicates `KvBlockCache` miss keys across speculative verify rows before checking slot capacity, compacts `SparseKvShape::cacheRows` from upstream's `24` rows (`487 MiB`) → exact `verifyRows` = `16` rows (`325 MiB`, overflow-proof even when all 16 verify rows attend to disjoint spilled blocks; originally `6` rows / `162 MiB` in earlier builds, raised to `16` in Issue #8 fix), trims resident KV allowance to `4K` + `512`-token hot window, and stacks cleanly with Stage B3 (`expertLentBytes=0`, `expertFloorShare=1.0`).
 - **Measured gain at `7424M` (`IQ2_XS`, `δ=0.3`, 100% bit-exact lossless at `δ=0, temp=0, --verify-rows all`)**:
   - 96K decode expert slots: `2,644 (25.8%) → 3,397 (33.2%)` (+753 slots)
   - 16K decode mean: `26.02 → 28.20 tok/s` (`28.57 / 27.83`, **2.30×** stock Splash 1.9.2), expert SSD read `9.23 → 6.56 GB/reply` (−29%)

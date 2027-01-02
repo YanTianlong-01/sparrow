@@ -232,7 +232,7 @@ SPLASH_CACHE_DELTA=0.3 SPLASH_CACHE_PREDICT=1 \
 Sparrow 在 Splash 1.9.2 原生 Metal 4 算子、DFlash2 推测解码与 SSD 流式 MoE 架构之上，加入了以下面向 16GB Mac 的核心优化（完整原理见 [docs/sparrow-optimizations.md](docs/sparrow-optimizations.md)）：
 
 1. **无损超薄 KV NVMe 溢出（`SPLASH_THIN_KV=1`，H1 — `>32K` 上下文默认开启）**
-   Qwen4 的 10 层全注意力层本来就只通过 `QSAIndexer` 挑选 Top-512 个 4-token 块（2,048 tokens）。受 HorizonKV 启发，Sparrow 对推测解码多验证行的 `KvBlockCache` 缺失请求去重，将热 KV 块下限从 `487 MiB` 压缩至 **`162 MiB`**，并将常驻 KV 上限缩至 `4K` + `512`-token 滑窗、其余冷 KV 页按需直落 NVMe——一次性为 MoE 专家缓存净腾出 **~750+ MiB**（常驻槽位 **`2,644 → 3,397` / 33.2%**）并直接解锁 **256K 上下文**，同时保持每步精确 `QSAIndexer` 注意力 **100% 逐位无损**（热 KV 命中率 93%–95.6%）。
+   Qwen4 的 10 层全注意力层本来就只通过 `QSAIndexer` 挑选 Top-512 个 4-token 块（2,048 tokens）。受 HorizonKV 启发，Sparrow 对推测解码多验证行的 `KvBlockCache` 缺失请求去重，将热 KV 块下限从上游 24 行（`487 MiB`）精确压至 16 行最坏上界（**`325 MiB`**，数学上永不溢出），并将常驻 KV 上限缩至 `4K` + `512`-token 滑窗、其余冷 KV 页按需直落 NVMe——为 MoE 专家缓存净腾出约 **~600 MiB** 并直接解锁 **256K 上下文**，同时保持每步精确 `QSAIndexer` 注意力 **100% 逐位无损**。
 2. **Prefill↔Decode 1:1 内存复用（`SPLASH_PREFILL_SWAP=1`，阶段 B3）**
    Decode 阶段里约 `463 MiB` 的 prefill 专用暂存区原本处于闲置状态。Sparrow 将极小的 RoPE 表移入 `DecodeArena`，在进入 decode 时释放 prefill 专用缓冲区并 1:1 借给 `ExpertStore` 扩容 decode 专家槽位，与 H1 完美叠加额外增加 **+490 个专家槽**且**零额外峰值内存**（并修复了高压下的 `ReplyDraft` 竞态保护）。
 3. **持久化冷会话（`--persistent-cache`，H2 — Web 面板默认开启）**
@@ -261,7 +261,7 @@ Sparrow 在 Splash 1.9.2 原生 Metal 4 算子、DFlash2 推测解码与 SSD 流
 | `SPLASH_CACHE_PREDICT` | `0`（CLI）/ `1`（面板） | 配合 `SPLASH_CACHE_DELTA > 0` 设为 `1`，使预读预测与缓存优先路由保持一致。 |
 | `SPLASH_PREFILL_SWAP` | `1` | 阶段 B3：Prefill↔Decode 1:1 内存复用（设为 `0` 可关闭）。 |
 | `SPLASH_THIN_KV` | `1`（`>32K`） | H1 无损超薄 KV NVMe 溢出（`0` = 强制全常驻 KV，`1` = 强制开启，即使 `≤32K`）。 |
-| `SPLASH_THIN_KV_ROWS` | `6` | 开启 `SPLASH_THIN_KV` 时的热 KV 块缓存行数下限（`6` 约 `162 MiB`）。 |
+| `SPLASH_THIN_KV_ROWS` | `16` | 开启 `SPLASH_THIN_KV` 时的热 KV 块缓存行数下限（`16`–`24`，默认 `16` 约 `325 MiB`，严格覆盖 16 行验证最坏上界，低于 `16` 将自动钳位至 `16`）。 |
 | `SPLASH_COPY_TRACK` | `2` | PM1 变更感知复制草稿（`0` = 原版前缀树，`1` = 跨修改重对齐，`2` = 重对齐 + 自动替换学习；100% 逐字无损）。 |
 | `SPLASH_LAYER_TOPK` | 未设置（`8`） | PM3 可选 Decode 逐层路由专家上限（如 `6` 或 `0-3:8,4-35:6,36-39:8`；有损极速档，日常闲聊可用，写代码/推理建议保持默认 Top-8）。 |
 | `SPLASH_AHEAD_CAP` | `1` | Decode 预读层数上限（`1` 在 16GB Mac 上速度最快、读盘最少）。 |
@@ -271,7 +271,7 @@ Sparrow 在 Splash 1.9.2 原生 Metal 4 算子、DFlash2 推测解码与 SSD 流
 
 Sparrow 支持通过命令行 `--kv-format` 或 Web 面板「设置与关于 → KV Cache 格式」自定义 KV 缓存精度：
 
-- **`int8`（默认）**：全模型通用，精度与速度最均衡；配合 **H1 超薄 KV**，即使在 96K–256K 上下文下热 KV 也仅占 ~`162 MiB`。
+- **`int8`（默认）**：全模型通用，精度与速度最均衡；配合 **H1 超薄 KV**，即使在 96K–256K 上下文下热 KV 也仅占 ~`325 MiB`。
 - **`nvfp4`（`Qwen4-35B-A3B` 原生 4-bit KV）**：对齐 Qwen4 训练期的 4-bit KV 格式，每 token 仅 `6,400 B`（`int8` 为 `11,040 B`），同等内存可多装约 **1.7 倍**上下文，适合 128K–256K+ 超长文档进一步压缩 KV 读取量。
 - **`q4_gs32_zpf16`**：`Muse Glimmer 1.5` 专用原生 4-bit KV 格式。
 - **`bf16`**：最高精度 16-bit KV（内存占用约为 `int8` 的 2 倍）。

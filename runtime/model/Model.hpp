@@ -478,7 +478,7 @@ struct SparseKvShape final {
   [[nodiscard]] constexpr uint64_t laneSlots() const noexcept { return uint64_t{verifyRows} * selectedBlocks; }
   [[nodiscard]] constexpr uint64_t requiredSlots(uint32_t lanes) const noexcept {
     if (!lanes) return 0;
-    if (cacheRows) return uint64_t{lanes} * cacheRows * selectedBlocks;
+    if (cacheRows) return uint64_t{lanes} * std::max(cacheRows, verifyRows) * selectedBlocks;
     return uint64_t{lanes} * laneSlots() + uint64_t{kSpareRows} * selectedBlocks;
   }
   bool operator==(const SparseKvShape &) const = default;

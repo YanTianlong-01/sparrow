@@ -627,6 +627,48 @@ void attendsThroughLocations(MetalBackend &backend, kv::Format format, uint32_t 
             << " paged PASS\n";
 }
 
+// Regression test for Sparrow Issue #8: with thin-KV cacheRows set to verifyRows (16),
+// a worst-case verify step referencing 16 * selectedBlocks completely disjoint spilled
+// blocks (and a follow-up step with half pinned + half new misses) must never overflow.
+void thinKvWorstCaseVerifyDoesNotOverflow(MetalBackend &backend) {
+  constexpr uint32_t kTopBlocks = 128; // 16 * 128 = 2048 == 1 full extent (exact zero spare slots)
+  constexpr model::SparseKvShape compact{.blockTokens = SPLASH_ATTENTION_BLOCK_TOKENS,
+                                         .selectedBlocks = kTopBlocks,
+                                         .verifyRows = SPLASH_TARGET_VERIFY_ROWS,
+                                         .denseHistoryTokens = 0,
+                                         .cacheRows = SPLASH_TARGET_VERIFY_ROWS};
+  constexpr model::SparseKvShape clamped{.blockTokens = SPLASH_ATTENTION_BLOCK_TOKENS,
+                                         .selectedBlocks = kTopBlocks,
+                                         .verifyRows = SPLASH_TARGET_VERIFY_ROWS,
+                                         .denseHistoryTokens = 0,
+                                         .cacheRows = 6};
+  require(compact.requiredSlots(1) == uint64_t{SPLASH_TARGET_VERIFY_ROWS} * kTopBlocks &&
+              clamped.requiredSlots(1) == compact.requiredSlots(1) &&
+              clamped.requiredSlots(2) == 2 * compact.requiredSlots(1),
+          "compact cacheRows did not enforce the verifyRows worst-case slot floor");
+  const kv::Layout layout = layoutOf(kv::Format::Int8);
+  KvBlockCache cache(backend, test::admitAll, layout, kExtentPages,
+                     {.shape = compact,
+                      .targetBytes = extentBytes(layout),
+                      .readers = std::make_shared<model::SsdReaders>(8),
+                      .format = kv::SlotFormat(layout)});
+  require(cache.reserveLane(0).granted() && cache.stats().slotsPerLayer == kExtentSlots,
+          "compact thin-KV floor did not allocate exact worst-case verify slots");
+  // 384 spilled pages (3,072 blocks) so we can exercise both 2,048 disjoint cold misses
+  // and a second resolve with 1,024 pinned + 1,024 new unique misses.
+  std::vector<KvPageSource> pages(384);
+  for (uint32_t page = 0; page < pages.size(); ++page) pages[page] = {100 + page, copyOf(layout)};
+  const Lanes lanes{sourcesOf(pages)};
+  auto cold = std::make_shared<KvReadStats>();
+  static_cast<void>(resolve(backend, cache, 0, lanes, {blocksOf(0, 256)}, cold));
+  require(cold->misses == kExtentSlots && cold->hits == 0, "worst-case cold verify did not resolve all 16*topBlocks");
+  auto halfSwap = std::make_shared<KvReadStats>();
+  static_cast<void>(resolve(backend, cache, 0, lanes, {blocksOf(128, 384)}, halfSwap));
+  require(halfSwap->hits == kExtentSlots / 2 && halfSwap->misses == kExtentSlots / 2,
+          "half-pinned worst-case verify did not reuse pinned slots and evict unpinned ones");
+  std::cout << "kv_block_cache_test: thin-KV worst-case verify PASS\n";
+}
+
 } // namespace
 
 int main(int argc, const char *argv[]) {
@@ -643,6 +685,7 @@ int main(int argc, const char *argv[]) {
       growsAsAPool(backend);
       aTargetAtTheFloorsIsRebuildOnly(backend);
       failsTheLanesOfUnreadBlocks(backend);
+      thinKvWorstCaseVerifyDoesNotOverflow(backend);
       attendsThroughLocations<int8_t>(backend, kv::Format::Int8, 8, 8);
       attendsThroughLocations<int8_t>(backend, kv::Format::Int8, 12, 16);
       attendsThroughLocations<uint16_t>(backend, kv::Format::BFloat16, 12, 16);

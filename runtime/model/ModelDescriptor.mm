@@ -1328,14 +1328,19 @@ ModelDescriptor describeSourceModel(std::string name, std::string_view targetFor
 
 std::optional<SparseKvShape> sparseKvShape(const QwenHybridLayout &layout) {
   if (layout.kvLayout().reads != kv::Reads::SelectedBlocks) return std::nullopt;
-  // Sparrow (H1, inspired by HorizonKV): compact 6-row hot KV block cache floor
-  // (~162 MiB instead of 487 MiB) by default; disable with SPLASH_THIN_KV=0.
-  uint32_t cacheRows = 6;
+  // Sparrow (H1, inspired by HorizonKV): compact hot KV block cache floor to
+  // the exact worst-case verifyRows (16 rows, ~325 MiB instead of upstream's
+  // 24-row 487 MiB) so no 16-row decode verify can ever overflow KvBlockCache.
+  // Disable with SPLASH_THIN_KV=0 (restores upstream 24 rows); override with
+  // SPLASH_THIN_KV_ROWS in [16, 24] (smaller values clamp up to verifyRows).
+  constexpr uint32_t minSafeRows = ExecutionLimits::targetVerifyRows;
+  uint32_t cacheRows = minSafeRows;
   if (const char *thin = std::getenv("SPLASH_THIN_KV"); thin && thin[0] == '0') {
     cacheRows = 0;
   } else if (const char *rows = std::getenv("SPLASH_THIN_KV_ROWS"); rows && rows[0]) {
     const long parsed = std::strtol(rows, nullptr, 10);
-    if (parsed >= 2 && parsed <= 24) cacheRows = static_cast<uint32_t>(parsed);
+    if (parsed > 0)
+      cacheRows = static_cast<uint32_t>(std::clamp<long>(parsed, minSafeRows, 24));
   }
   return SparseKvShape{.blockTokens = layout.indexerBlockTokens,
                        .selectedBlocks = layout.indexerTopBlocks,
