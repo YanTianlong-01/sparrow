@@ -255,7 +255,77 @@ def _sync_engine_active():
         engine["active"] = None
     else:
         latest_id = max(active_reqs.keys())
-        engine["active"] = active_reqs[latest_id]
+        engine["active"] = {k: v for k, v in active_reqs[latest_id].items() if not k.startswith("_")}
+
+
+def sync_active_progress(st):
+    """Merge live per-request prefill/decode progress from engine /status."""
+    if not st:
+        return
+    live_list = st.get("active_requests") or []
+    if not live_list:
+        return
+    now = time.time()
+    for ar in live_list:
+        rid = ar.get("id")
+        if rid is None:
+            continue
+        rid_i = int(rid)
+        prompt_tokens = int(ar.get("prompt_tokens") or 0)
+        prompt_processed = int(ar.get("prompt_processed") or 0)
+        generated_tokens = int(ar.get("generated_tokens") or 0)
+        age_ms = ar.get("age_ms")
+        raw_phase = (ar.get("phase") or "").lower()
+        is_gen = raw_phase == "decode" or generated_tokens > 0
+        a = active_reqs.get(rid_i)
+        if a is None:
+            a = {
+                "id": rid_i,
+                "input": prompt_tokens,
+                "cached": 0,
+                "since": now - (float(age_ms) / 1000.0 if age_ms else 0.0),
+                "phase": "generating" if is_gen else "reading",
+                "experts": expert_counts(st),
+            }
+            active_reqs[rid_i] = a
+        if prompt_tokens > 0:
+            a["input"] = prompt_tokens
+            a["prompt_tokens"] = prompt_tokens
+        a["prompt_processed"] = prompt_processed
+        a["generated_tokens"] = generated_tokens
+        if age_ms is not None:
+            a["age_ms"] = age_ms
+        if is_gen:
+            a["phase"] = "generating"
+            a["prefill_pct"] = 100.0
+            a["eta_s"] = 0.0
+        elif raw_phase == "prefill":
+            a["phase"] = "reading"
+            total = prompt_tokens or int(a.get("input") or 0)
+            if total > 0:
+                done = min(total, max(0, prompt_processed))
+                a["prefill_pct"] = min(100.0, round(done * 100.0 / total, 1))
+                cached = int(a.get("cached") or 0)
+                new_done = max(0, done - cached)
+                new_rem = max(0, total - done)
+                elapsed_s = (
+                    float(age_ms) / 1000.0
+                    if (age_ms is not None and float(age_ms) > 0)
+                    else max(0.0, now - float(a.get("since") or now))
+                )
+                prev_done = int(a.get("_last_done") or 0)
+                if new_done > 0 and done > prev_done and elapsed_s >= 0.25:
+                    live_tps = round(new_done / elapsed_s, 1)
+                    a["prefill_tps"] = live_tps
+                    a["_last_done"] = done
+                    a["_last_done_t"] = now
+                    a["eta_s"] = round(new_rem / live_tps, 1) if live_tps > 0 else None
+                elif a.get("prefill_tps") and a.get("_last_done_t"):
+                    live_tps = float(a["prefill_tps"])
+                    since_chunk = max(0.0, now - float(a["_last_done_t"]))
+                    base_eta = new_rem / live_tps if live_tps > 0 else 0.0
+                    a["eta_s"] = round(max(0.0, base_eta - since_chunk), 1)
+    _sync_engine_active()
 
 
 def expert_counts(st):
@@ -1238,7 +1308,9 @@ def sys_sampler():
 
 def sampler():
     idle_polls = 0
+    last_hist_t = 0.0
     while True:
+        fast = False
         try:
             host = memory.host_memory()
             with lock:
@@ -1246,39 +1318,44 @@ def sampler():
                 own = engine["state"] in ("loading", "ready")
             port = cfg["port"]
             st = fetch_status(port, cfg.get("api_key", ""), cfg.get("host", "127.0.0.1"))
+            now = time.time()
             with lock:
                 last_status.update(data=st, port=port, external=bool(st) and not own)
                 s = summarize(st)
-                if st and st.get("ready") and engine["active"] is not None:
-                    if not (st.get("active_requests") or []):
-                        idle_polls += 1
-                        if idle_polls >= 2:
-                            active_reqs.clear()
-                            engine["active"] = None
-                            idle_polls = 0
-                    else:
+                live_reqs = (st.get("active_requests") or []) if st else []
+                if st and live_reqs:
+                    sync_active_progress(st)
+                    idle_polls = 0
+                elif st and st.get("ready") and engine["active"] is not None:
+                    idle_polls += 1
+                    if idle_polls >= 2:
+                        active_reqs.clear()
+                        engine["active"] = None
                         idle_polls = 0
                 else:
                     idle_polls = 0
-                history.append({
-                    "t": time.time(),
-                    "reclaimable": host["reclaimable_mib"],
-                    "swap": host["swap_used_mib"],
-                    "pressure": host["pressure"],
-                    "current": s and s["current_mib"],
-                    "peak": s and s["peak_mib"],
-                    "decode_hit": s and s["decode_hit"],
-                    "read_bytes": s and s["read_bytes"],
-                    "gpu": sysinfo["gpu_util"],
-                    "cpu": sysinfo["cpu_util"],
-                    "disk_read": sysinfo["disk_read_mbs"],
-                    "thermal": s and s["thermal"],
-                })
+                if now - last_hist_t >= 1.9:
+                    last_hist_t = now
+                    history.append({
+                        "t": now,
+                        "reclaimable": host["reclaimable_mib"],
+                        "swap": host["swap_used_mib"],
+                        "pressure": host["pressure"],
+                        "current": s and s["current_mib"],
+                        "peak": s and s["peak_mib"],
+                        "decode_hit": s and s["decode_hit"],
+                        "read_bytes": s and s["read_bytes"],
+                        "gpu": sysinfo["gpu_util"],
+                        "cpu": sysinfo["cpu_util"],
+                        "disk_read": sysinfo["disk_read_mbs"],
+                        "thermal": s and s["thermal"],
+                    })
                 if own and engine["state"] == "ready" and engine["proc"] and engine["proc"].poll() is not None:
                     engine.update(state="error", proc=None, error="Engine exited unexpectedly — check Logs.")
+                fast = bool(live_reqs) or bool(active_reqs) or engine["state"] == "loading"
         except Exception as e:
             add_log(f"== panel: sampler error {e!r}")
-        time.sleep(2)
+        time.sleep(0.5 if fast else 2.0)
 
 
 def _parse_context_tokens(ctx_str):

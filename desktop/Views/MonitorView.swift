@@ -67,6 +67,25 @@ struct MonitorView: View {
                 .buttonStyle(StrataSecondaryButtonStyle(compact: true))
             }
 
+            // Real-time Prefill Progress Bar
+            if let pp = model.prefillProgress {
+                VStack(alignment: .leading, spacing: 5) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Strata.bg)
+                                .overlay(Capsule().strokeBorder(Strata.line, lineWidth: 0.7))
+                            Capsule()
+                                .fill(Strata.blue)
+                                .frame(width: max(6, geo.size.width * CGFloat(pp.pct / 100.0)))
+                                .animation(.easeOut(duration: 0.25), value: pp.pct)
+                        }
+                    }
+                    .frame(height: 6)
+                }
+                .padding(.top, 2)
+            }
+
             // 7 Phase Chips
             HStack(spacing: 8) {
                 phaseChip(.idle, model.L("Ready", "就绪"))

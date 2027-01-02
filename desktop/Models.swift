@@ -206,6 +206,22 @@ struct ActiveRequest: Decodable {
     let cached: Double?
     let since: Double?
     let phase: String?
+    let promptTokens: Double?
+    let promptProcessed: Double?
+    let generatedTokens: Double?
+    let ageMs: Double?
+    let prefillPct: Double?
+    let prefillTps: Double?
+    let etaS: Double?
+}
+
+struct PrefillProgress: Equatable {
+    let processed: Int
+    let total: Int
+    let cached: Int
+    let pct: Double
+    let tps: Double?
+    let etaS: Double?
 }
 
 struct StartupAttempt: Decodable {

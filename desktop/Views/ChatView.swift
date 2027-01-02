@@ -270,6 +270,7 @@ struct ChatView: View {
                             message: message,
                             showThinking: model.chatSettings.showThinking,
                             isStreaming: model.isSending && message.id == model.streamingMessageID,
+                            prefill: (model.isSending && message.id == model.streamingMessageID) ? model.prefillProgress : nil,
                             lang: model.lang,
                             onCopy: { model.copyToPasteboard(message.content, label: model.L("Copied message", "已复制回复")) }
                         )
@@ -596,6 +597,7 @@ private struct MessageBubble: View {
     let message: ChatMessage
     let showThinking: Bool
     let isStreaming: Bool
+    let prefill: PrefillProgress?
     let lang: AppLang
     let onCopy: () -> Void
     @State private var thinkingExpanded = false
@@ -675,11 +677,53 @@ private struct MessageBubble: View {
                 } else if !message.content.isEmpty {
                     MarkdownText(source: message.content)
                 } else if isStreaming {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(lang == .zh ? "思考中…" : "Thinking…")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Strata.muted)
+                    if let pp = prefill, (message.reasoning ?? "").isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                let pctInt = Int(pp.pct.rounded())
+                                let label: String = {
+                                    if pp.processed > 0 {
+                                        let speed = pp.tps.map { String(format: " · %.0f tok/s", $0) } ?? ""
+                                        let eta = (pp.etaS ?? 0) >= 1
+                                            ? (lang == .zh ? " · 剩余 ~\(Int(pp.etaS!.rounded()))s" : " · ~\(Int(pp.etaS!.rounded()))s left")
+                                            : ""
+                                        return lang == .zh
+                                            ? "正在读取提示词 \(Fmt.number(Double(pp.processed))) / \(Fmt.number(Double(pp.total))) tok (\(pctInt)%)\(speed)\(eta)"
+                                            : "Prefilling prompt \(Fmt.number(Double(pp.processed))) / \(Fmt.number(Double(pp.total))) tok (\(pctInt)%)\(speed)\(eta)"
+                                    }
+                                    return lang == .zh
+                                        ? "正在读取提示词（\(Fmt.number(Double(pp.total))) tokens）…"
+                                        : "Prefilling prompt (\(Fmt.number(Double(pp.total))) tokens)…"
+                                }()
+                                Text(label)
+                                    .font(.system(size: 12.5).monospacedDigit())
+                                    .foregroundStyle(Strata.muted)
+                            }
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule()
+                                        .fill(Strata.bg)
+                                        .overlay(Capsule().strokeBorder(Strata.line, lineWidth: 0.7))
+                                    Capsule()
+                                        .fill(Strata.blue)
+                                        .frame(width: max(6, geo.size.width * CGFloat(pp.pct / 100.0)))
+                                        .animation(.easeOut(duration: 0.25), value: pp.pct)
+                                }
+                            }
+                            .frame(width: 280, height: 5)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(Strata.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Strata.line, lineWidth: 1))
+                    } else {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(lang == .zh ? "思考中…" : "Thinking…")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Strata.muted)
+                        }
                     }
                 }
 

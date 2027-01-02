@@ -298,13 +298,15 @@ final class SparrowModel: ObservableObject {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
+                var fast = false
                 if let self {
                     await self.refreshStateOnce()
                     if self.showingUpdate || self.state?.update?.state == "downloading" || self.state?.update?.state == "checking" {
                         await self.refreshUpdateDetail()
                     }
+                    fast = self.phase == .reading || self.isSending || self.state?.download?.active == true || self.phase == .loading
                 }
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                try? await Task.sleep(nanoseconds: fast ? 500_000_000 : 2_000_000_000)
             }
         }
     }
@@ -424,6 +426,23 @@ final class SparrowModel: ObservableObject {
         return "http://\(ip):\(apiPort)/v1"
     }
 
+    var prefillProgress: PrefillProgress? {
+        guard phase == .reading, let a = state?.engine?.active else { return nil }
+        let total = Int(a.promptTokens ?? a.input ?? 0)
+        guard total > 0 else { return nil }
+        let processed = min(total, max(0, Int(a.promptProcessed ?? 0)))
+        let cached = max(0, Int(a.cached ?? 0))
+        let pct = a.prefillPct ?? (Double(processed) * 100.0 / Double(total))
+        return PrefillProgress(
+            processed: processed,
+            total: total,
+            cached: cached,
+            pct: max(0, min(100, pct)),
+            tps: a.prefillTps,
+            etaS: a.etaS
+        )
+    }
+
     var menuBarTitle: String {
         guard let state else { return "" }
         if state.download?.active == true {
@@ -433,7 +452,11 @@ final class SparrowModel: ObservableObject {
         case .loading: return L("Loading…", "加载中")
         case .unloading: return L("Unloading", "卸载中")
         case .error: return L("Error", "异常")
-        case .reading: return L("Prefill", "读取")
+        case .reading:
+            if let pp = prefillProgress, pp.processed > 0 {
+                return L("Prefill \(Int(pp.pct.rounded()))%", "读取 \(Int(pp.pct.rounded()))%")
+            }
+            return L("Prefill", "读取")
         case .generating: return L("Generating", "生成")
         case .queued: return L("Queued", "排队")
         case .idle: return L("Ready", "就绪")
@@ -456,6 +479,26 @@ final class SparrowModel: ObservableObject {
         case .unloading: return L("Unloading engine…", "正在卸载引擎…")
         case .error: return state.engine?.error ?? L("Engine error", "引擎异常")
         case .reading:
+            if let pp = prefillProgress {
+                let pctInt = Int(pp.pct.rounded())
+                let cached = pp.cached > 0 ? " (\(Fmt.number(Double(pp.cached))) \(L("cached", "复用")))" : ""
+                let speed = pp.tps.map { String(format: " · %.0f tok/s", $0) } ?? ""
+                let eta: String = {
+                    guard let s = pp.etaS, s >= 1 else { return "" }
+                    return L(" · ~\(Int(s.rounded()))s left", " · 预计剩余 \(Int(s.rounded()))s")
+                }()
+                if pp.processed > 0 {
+                    return L(
+                        "Prefilling \(Fmt.number(Double(pp.processed))) / \(Fmt.number(Double(pp.total))) tokens (\(pctInt)%)\(cached)\(speed)\(eta)",
+                        "正在读取提示词 \(Fmt.number(Double(pp.processed))) / \(Fmt.number(Double(pp.total))) tokens (\(pctInt)%)\(cached)\(speed)\(eta)"
+                    )
+                }
+                let secs = Date().timeIntervalSince1970 - (state.engine?.active?.since ?? Date().timeIntervalSince1970)
+                return L(
+                    "Prefilling \(Fmt.number(Double(pp.total))) tokens\(cached) · \(Int(max(0, secs)))s elapsed",
+                    "正在读取 \(Fmt.number(Double(pp.total))) tokens\(cached) · 已用 \(Int(max(0, secs)))s"
+                )
+            }
             if let a = state.engine?.active {
                 let cached = (a.cached ?? 0) > 0 ? " (\(Fmt.number(a.cached ?? 0)) \(L("cached", "命中缓存")))" : ""
                 let secs = Date().timeIntervalSince1970 - (a.since ?? Date().timeIntervalSince1970)

@@ -243,6 +243,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .state-top { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; }
 .chips .pill { font-size: 12px; padding: 2px 10px; opacity: .45; }
+.prefill-inline { display: inline-flex; flex-direction: column; gap: 6px; padding: 9px 13px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); min-width: 260px; max-width: 420px; }
+.prefill-inline .plbl { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.prefill-inline .pbar { height: 5px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+.prefill-inline .pbar > i { display: block; height: 100%; background: var(--blue); border-radius: 999px; transition: width .25s ease-out; }
 .chips .pill.cur { opacity: 1; font-weight: 600; }
 .state-sub { display: flex; justify-content: space-between; gap: 16px; margin-top: 12px; font-size: 13px; }
 .state-sub .right { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1665,7 +1669,20 @@ function renderThread() {
     const label = live && !m.content ? T("thinking_live") : `${T("thinking_done")}${m.reasoning_s ? ` (${m.reasoning_s.toFixed(1)} ${T("sec")})` : ""}`;
     const think = m.reasoning && (chatCfg.show_think || !live) ? `<details class="think" ${live && chatCfg.show_think && !m.content ? "open" : ""}><summary>${esc(label)}</summary><div class="tbody">${esc(m.reasoning)}</div></details>` : "";
     const meta = m.error ? `<div class="meta err">${esc(m.error)}</div>` : m.meta ? `<div class="meta">${esc(m.meta)}</div>` : "";
-    return `<div class="msg assistant">${think}<div class="body ${live ? "cursor" : ""}">${md(m.content || "")}</div>${meta}</div>`;
+    let bodyHtml = `<div class="body ${live ? "cursor" : ""}">${md(m.content || "")}</div>`;
+    if (live && !m.content && !m.reasoning && S && S.engine && S.engine.active && S.engine.active.phase !== "generating") {
+      const a = S.engine.active;
+      const tot = a.prompt_tokens || a.input || 0;
+      const done = a.prompt_processed || 0;
+      const pct = a.prefill_pct != null ? a.prefill_pct : (tot > 0 ? Math.min(100, done / tot * 100) : 0);
+      const spd = a.prefill_tps ? ` · ${fmt(a.prefill_tps, 0)} tok/s` : "";
+      const eta = a.eta_s && a.eta_s >= 1 ? (lang === "zh" ? ` · 剩余 ~${Math.round(a.eta_s)}s` : ` · ~${Math.round(a.eta_s)}s left`) : "";
+      const txt = done > 0 && tot > 0
+        ? (lang === "zh" ? `正在读取提示词 ${fmt(done)} / ${fmt(tot)} tok (${Math.round(pct)}%)${spd}${eta}` : `Prefilling prompt ${fmt(done)} / ${fmt(tot)} tok (${Math.round(pct)}%)${spd}${eta}`)
+        : (lang === "zh" ? `正在读取提示词（${fmt(tot)} tokens）…` : `Prefilling prompt (${fmt(tot)} tokens)…`);
+      bodyHtml = `<div class="prefill-inline"><div class="plbl">${esc(txt)}</div><div class="pbar"><i style="width:${Math.max(2, Math.min(100, pct)).toFixed(1)}%"></i></div></div>`;
+    }
+    return `<div class="msg assistant">${think}${bodyHtml}${meta}</div>`;
   }).join("");
 }
 function scrollDown(force) { const b = $("msgs"); if (force || b.scrollHeight - b.scrollTop - b.clientHeight < 160) b.scrollTop = b.scrollHeight; }
@@ -1831,11 +1848,22 @@ function renderMonitor() {
   }
   else if (ph === "error") text = e.error || T("ph_error");
   else if (ph === "reading") {
-    const a = e.active, sec = Date.now() / 1000 - a.since, est = rs && rs.prefill ? (a.input - a.cached) / rs.prefill : null;
-    text = lang === "zh"
-      ? `正在读取 ${fmt(a.input)} token${a.cached ? `（复用 ${fmt(a.cached)}）` : ""}，已 ${sec.toFixed(0)} 秒${est && est > 3 ? `，预计 ${est.toFixed(0)} 秒` : ""}`
-      : `Prefilling ${fmt(a.input)} tokens${a.cached ? ` (${fmt(a.cached)} cached)` : ""} · ${sec.toFixed(0)}s elapsed${est && est > 3 ? ` / ~${est.toFixed(0)}s` : ""}`;
-    pct = est ? Math.min(99, sec / est * 100) : 0;
+    const a = e.active, sec = Date.now() / 1000 - a.since;
+    const tot = a.prompt_tokens || a.input || 0, done = a.prompt_processed || 0;
+    if (done > 0 && tot > 0) {
+      pct = a.prefill_pct != null ? Math.min(100, a.prefill_pct) : Math.min(100, done / tot * 100);
+      const spd = a.prefill_tps ? ` · ${fmt(a.prefill_tps, 0)} tok/s` : "";
+      const eta = a.eta_s && a.eta_s >= 1 ? (lang === "zh" ? `，预计剩余 ${Math.round(a.eta_s)} 秒` : ` · ~${Math.round(a.eta_s)}s left`) : "";
+      text = lang === "zh"
+        ? `正在读取 ${fmt(done)} / ${fmt(tot)} token (${Math.round(pct)}%)${a.cached ? `（复用 ${fmt(a.cached)}）` : ""}${spd}${eta}`
+        : `Prefilling ${fmt(done)} / ${fmt(tot)} tokens (${Math.round(pct)}%)${a.cached ? ` (${fmt(a.cached)} cached)` : ""}${spd}${eta}`;
+    } else {
+      const est = rs && rs.prefill ? (a.input - a.cached) / rs.prefill : null;
+      text = lang === "zh"
+        ? `正在读取 ${fmt(a.input)} token${a.cached ? `（复用 ${fmt(a.cached)}）` : ""}，已 ${sec.toFixed(0)} 秒${est && est > 3 ? `，预计 ${est.toFixed(0)} 秒` : ""}`
+        : `Prefilling ${fmt(a.input)} tokens${a.cached ? ` (${fmt(a.cached)} cached)` : ""} · ${sec.toFixed(0)}s elapsed${est && est > 3 ? ` / ~${est.toFixed(0)}s` : ""}`;
+      pct = est ? Math.min(99, sec / est * 100) : 0;
+    }
   }
   else if (ph === "generating") text = e.active ? `${T("st_generating")} (${fmt(e.active.input)} tok)` : T("st_generating");
   else if (ph === "queued") text = `${st.queued} queued`;
@@ -2681,14 +2709,26 @@ function render() {
     if (!msgs.length) renderThread();
   }
 }
+let tickTimer = null;
 async function tick() {
-  try { S = await (await fetch("/api/state")).json(); render(); renderLogs(); }
+  if (tickTimer) { clearTimeout(tickTimer); tickTimer = null; }
+  try {
+    S = await (await fetch("/api/state")).json();
+    render(); renderLogs();
+    if (ctrl && msgs.length) {
+      const lastM = msgs[msgs.length - 1];
+      if (lastM && lastM.role === "assistant" && !lastM.content && !lastM.reasoning) renderThread();
+    }
+  }
   catch { $("pill").className = "pill error"; $("pill").textContent = T("panel_offline"); }
+  const ph = S ? phase()[0] : "";
+  const fast = Boolean(ctrl) || ph === "reading" || ph === "loading" || Boolean(S && S.download && S.download.active);
+  tickTimer = setTimeout(tick, fast ? 500 : 2000);
 }
 $("logsBox").addEventListener("toggle", renderLogs);
 applyLang(); applyTheme();
 show(["chat", "monitor", "about"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "chat");
-tick(); setInterval(tick, 2000);
+tick();
 window.addEventListener("resize", render);
 </script>
 </body>
