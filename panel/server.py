@@ -237,11 +237,14 @@ def num(s):
 
 
 DONE = re.compile(
-    r"(Done|Cancelled) · request (\d+) · input ([\d,]+) · cached ([\d,]+) · output ([\d,]+) · TTFT ([\d.]+)s · ([\d.]+) tok/s"
+    r"(Done|Cancelled) · request (\d+) · input ([\d,]+) · cached ([\d,]+)"
+    r"(?: · deduplicated [\d,]+)? · output ([\d,]+)"
+    r"(?: · tools \d+·[^·\s]*)?"
+    r"(?: · TTFT ([\d.]+)s)?(?: · ([\d.]+) tok/s)?"
 )
 STARTED = re.compile(r"Started · request (\d+) · input ([\d,]+) · cached ([\d,]+)")
 FIRST_TOKEN = re.compile(r"TTFT of request (\d+):")
-ENDED = re.compile(r"(Cancel\w*|Abandon\w*|Disconnect\w*|Fail\w*|Timed out) · request (\d+)", re.I)
+ENDED = re.compile(r"(Cancel\w*|Abandon\w*|Disconnect\w*|Fail\w*|Error|Timed out) · request (\d+)", re.I)
 
 
 def expert_counts(st):
@@ -252,9 +255,12 @@ def expert_counts(st):
 def parse_line(line, st=None):
     m = DONE.search(line)
     if m:
-        kind, rid, inp, cached, out, ttft, tps = m.groups()
-        inp, cached, out, ttft, tps = num(inp), num(cached), int(num(out)), float(ttft), float(tps)
-        act = engine["active"] if engine["active"] and engine["active"]["id"] == int(rid) else {}
+        kind, rid, inp, cached, out, ttft_s, tps_s = m.groups()
+        rid_i = int(rid)
+        inp, cached, out = num(inp), num(cached), int(num(out))
+        ttft = float(ttft_s) if ttft_s is not None else None
+        tps = float(tps_s) if tps_s is not None else None
+        act = engine["active"] if engine["active"] and engine["active"]["id"] == rid_i else {}
         hit = None
         c0, c1 = act.get("experts"), expert_counts(st)
         if c0 and c1 and c1[1] > c0[1]:
@@ -265,20 +271,27 @@ def parse_line(line, st=None):
         if chat_finish and kind == "Done":
             if chat_finish.popleft()[1] == "length":
                 status = "length"
+        if ttft is not None:
+            duration_s = round(ttft + (out / tps if tps else 0), 1)
+        elif act.get("since") is not None:
+            duration_s = round(time.time() - act["since"], 1)
+        else:
+            duration_s = None
         requests.appendleft({
             "time": time.strftime("%H:%M:%S"),
-            "id": int(rid),
+            "id": rid_i,
             "status": status,
             "input": int(inp),
             "cached": int(cached),
             "output": out,
             "ttft_s": ttft,
             "decode_tps": tps,
-            "prefill_tps": round((inp - cached) / ttft, 1) if ttft > 0 else None,
+            "prefill_tps": round((inp - cached) / ttft, 1) if ttft is not None and ttft > 0 else None,
             "hit": hit,
-            "duration_s": round(ttft + (out / tps if tps else 0), 1),
+            "duration_s": duration_s,
         })
-        engine["active"] = None
+        if not engine["active"] or engine["active"]["id"] == rid_i:
+            engine["active"] = None
         return
     m = STARTED.search(line)
     if m:
@@ -298,10 +311,12 @@ def parse_line(line, st=None):
     m = ENDED.search(line)
     if m and engine["active"] and engine["active"]["id"] == int(m.group(2)):
         a = engine["active"]
+        reason = m.group(1).lower()
+        status = "error" if reason.startswith(("error", "fail")) else "cancelled"
         requests.appendleft({
             "time": time.strftime("%H:%M:%S"),
             "id": a["id"],
-            "status": "cancelled",
+            "status": status,
             "input": a["input"],
             "cached": a["cached"],
             "output": None,
@@ -1184,6 +1199,7 @@ def sys_sampler():
 
 
 def sampler():
+    idle_polls = 0
     while True:
         try:
             host = memory.host_memory()
@@ -1195,6 +1211,16 @@ def sampler():
             with lock:
                 last_status.update(data=st, port=port, external=bool(st) and not own)
                 s = summarize(st)
+                if st and st.get("ready") and engine["active"] is not None:
+                    if not (st.get("active_requests") or []):
+                        idle_polls += 1
+                        if idle_polls >= 2:
+                            engine["active"] = None
+                            idle_polls = 0
+                    else:
+                        idle_polls = 0
+                else:
+                    idle_polls = 0
                 history.append({
                     "t": time.time(),
                     "reclaimable": host["reclaimable_mib"],
