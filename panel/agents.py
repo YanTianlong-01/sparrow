@@ -249,7 +249,19 @@ def agent_snippets(port: int, model_id: str, context_tokens: int, api_key: str =
             "run": (
                 f"ANTHROPIC_BASE_URL={base} \\\n"
                 f"ANTHROPIC_AUTH_TOKEN={token} \\\n"
-                f"claude --model {model_id}"
+                f"ANTHROPIC_MODEL='{model_id}' \\\n"
+                f"ANTHROPIC_DEFAULT_OPUS_MODEL='{model_id}' \\\n"
+                f"ANTHROPIC_DEFAULT_SONNET_MODEL='{model_id}' \\\n"
+                f"ANTHROPIC_DEFAULT_HAIKU_MODEL='{model_id}' \\\n"
+                f"ANTHROPIC_SMALL_FAST_MODEL='{model_id}' \\\n"
+                f"CLAUDE_CODE_MAX_CONTEXT_TOKENS={int(context_tokens)} \\\n"
+                + (
+                    f"CLAUDE_CODE_AUTO_COMPACT_WINDOW={int(context_tokens)} \\\n"
+                    if int(context_tokens) >= 100_000
+                    else ""
+                )
+                + "CLAUDE_CODE_AUTO_MODE_SERVER=0 \\\n"
+                f"claude --disallowedTools WebSearch --model '{model_id}'"
             ),
             "cli": f"./sparrow claude --port {port}",
         },
@@ -257,10 +269,12 @@ def agent_snippets(port: int, model_id: str, context_tokens: int, api_key: str =
             "name": "Codex CLI",
             "run": (
                 f"OPENAI_API_KEY={token} \\\n"
-                f"codex -c 'model_providers.sparrow.name=\"Sparrow\"' \\\n"
-                f"  -c 'model_providers.sparrow.base_url=\"{oai}\"' \\\n"
-                f"  -c 'model_providers.sparrow.wire_api=\"responses\"' \\\n"
-                f"  -c 'model_provider=\"sparrow\"' -m '{model_id}'"
+                "codex -c 'web_search=\"disabled\"' \\\n"
+                "  -c 'model_provider=\"sparrow\"' \\\n"
+                f"  -c 'model_providers.sparrow={{name=\"Sparrow\",base_url=\"{oai}\",env_key=\"OPENAI_API_KEY\",wire_api=\"responses\"}}' \\\n"
+                f"  -c 'model_context_window={int(context_tokens)}' \\\n"
+                f"  -c 'model_auto_compact_token_limit={int(context_tokens) * 9 // 10}' \\\n"
+                f"  -m '{model_id}'"
             ),
             "cli": f"./sparrow codex --port {port}",
         },
