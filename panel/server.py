@@ -58,6 +58,7 @@ DEFAULTS = {
     "memory": "auto",
     "manual_memory": "7424M",
     "context": "96K",
+    "max_concurrent": 1,
     "host": "127.0.0.1",
     "port": 8000,
     "api_key": "",
@@ -984,7 +985,7 @@ def load_worker(cfg):
         cmd += [
             "--port", str(cfg["port"]),
             "--max-memory", budget,
-            "--max-concurrent-requests", "1",
+            "--max-concurrent-requests", str(max(1, int(cfg.get("max_concurrent") or 1))),
             "--max-context", cfg["context"],
         ]
         if cfg.get("kv_format") and cfg["kv_format"] != "int8":
@@ -1013,6 +1014,7 @@ def load_worker(cfg):
             f"delta={env.get('SPLASH_CACHE_DELTA', '0')} swap={env['SPLASH_PREFILL_SWAP']} "
             f"thin_kv={env['SPLASH_THIN_KV']} kv={cfg.get('kv_format', 'int8')}{api_model_tag}{api_key_tag} persistent={int(bool(cfg.get('persistent_cache', True)))} "
             f"cap={env.get('SPLASH_AHEAD_CAP', '1')} --max-memory {budget} --max-context {cfg['context']} "
+            f"--max-concurrent-requests {max(1, int(cfg.get('max_concurrent') or 1))} "
             f"--host {host_bind} --port {cfg['port']} (reclaimable {host['reclaimable_mib']} MiB)"
         )
         with lock:
@@ -1094,6 +1096,12 @@ def do_load(cfg):
             return False, "Manual memory format must look like 7424M, 8G, or 8.5G."
         if not re.fullmatch(r"\d+[KM]?", cfg["context"]):
             return False, "Context format must look like 32K, 96K, or 65536."
+        try:
+            cfg["max_concurrent"] = int(cfg.get("max_concurrent", 1))
+            if not 1 <= cfg["max_concurrent"] <= 64:
+                raise ValueError
+        except (TypeError, ValueError):
+            return False, "Max concurrent requests must be an integer between 1 and 64."
         if cfg.get("kv_format", "int8") not in KV_FORMATS:
             return False, "KV cache format must be int8, nvfp4, bf16, or q4_gs32_zpf16."
         if cfg.get("default_effort", "") not in EFFORTS:
@@ -1420,6 +1428,12 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError
             except (TypeError, ValueError):
                 return self.send(400, {"ok": False, "message": "Decode ahead cap must be an integer between 0 and 8."})
+            try:
+                cfg["max_concurrent"] = int(cfg.get("max_concurrent", 1))
+                if not 1 <= cfg["max_concurrent"] <= 64:
+                    raise ValueError
+            except (TypeError, ValueError):
+                return self.send(400, {"ok": False, "message": "Max concurrent requests must be an integer between 1 and 64."})
             cfg["kv_format"] = (cfg.get("kv_format") or "int8").strip()
             if cfg["kv_format"] not in KV_FORMATS:
                 return self.send(400, {"ok": False, "message": "KV cache format must be int8, nvfp4, bf16, or q4_gs32_zpf16."})

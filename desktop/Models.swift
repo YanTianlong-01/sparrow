@@ -127,6 +127,7 @@ struct EngineSettings: Decodable {
     let memory: String?
     let manualMemory: String?
     let context: String?
+    let maxConcurrent: Int?
     let host: String?
     let port: Int?
     let apiKey: String?
@@ -468,6 +469,7 @@ struct SettingsDraft: Equatable {
     var memoryMode: String = "auto"
     var manualMemory: String = "7424M"
     var context: String = "96K"
+    var maxConcurrent: Int = 1
     var host: String = "127.0.0.1"
     var port: String = "8000"
     var apiKey: String = ""
@@ -493,6 +495,7 @@ struct SettingsDraft: Equatable {
         memoryMode = (s.memory == "manual") ? "manual" : "auto"
         manualMemory = s.manualMemory ?? "7424M"
         context = s.context ?? "96K"
+        maxConcurrent = max(1, min(64, s.maxConcurrent ?? 1))
         host = (s.host?.isEmpty == false) ? s.host! : "127.0.0.1"
         port = String(s.port ?? 8000)
         apiKey = s.apiKey ?? ""
@@ -519,6 +522,7 @@ struct SettingsDraft: Equatable {
             "memory": memoryMode,
             "manual_memory": manualMemory.trimmingCharacters(in: .whitespacesAndNewlines),
             "context": context.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+            "max_concurrent": max(1, min(64, maxConcurrent)),
             "host": h.isEmpty ? "127.0.0.1" : h,
             "port": port.trimmingCharacters(in: .whitespacesAndNewlines),
             "api_key": apiKey.trimmingCharacters(in: .whitespacesAndNewlines),

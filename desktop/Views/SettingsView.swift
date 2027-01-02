@@ -440,6 +440,38 @@ struct SettingsView: View {
                     }
                 }
 
+                // Concurrent Slots (--max-concurrent-requests)
+                settingRow(
+                    title: model.L("Concurrent Slots (default 1; 2–4 for parallel agents)", "并发槽位数（默认 1；多 Agent 并行可设 2–4）"),
+                    flag: "--max-concurrent-requests"
+                ) {
+                    HStack(spacing: 6) {
+                        ForEach([1, 2, 4, 8], id: \.self) { n in
+                            let active = model.settingsDraft.maxConcurrent == n
+                            Button(n == 1 ? model.L("1 (Default)", "1（默认）") : "\(n)") {
+                                var next = model.settingsDraft
+                                next.maxConcurrent = n
+                                model.settingsDraft = next
+                                model.settingsDirty = true
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12, weight: active ? .bold : .medium).monospacedDigit())
+                            .foregroundStyle(active ? Strata.accent : Strata.muted)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5.5)
+                            .background(active ? Strata.accentSoft : Strata.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(active ? Strata.accent : Strata.line, lineWidth: 1))
+                        }
+                        Stepper(value: draft.maxConcurrent, in: 1...64) {
+                            Text("\(model.settingsDraft.maxConcurrent)")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(Strata.muted)
+                                .frame(minWidth: 22)
+                        }
+                        Spacer()
+                    }
+                }
+
                 Rectangle().fill(Strata.line2).frame(height: 1)
 
                 // Issue #4: API Listen Address (--host) + Port

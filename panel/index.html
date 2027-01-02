@@ -710,6 +710,8 @@ pre.log .e { color: var(--bad); } pre.log .p { color: var(--blue); }
         <div class="ctl"><div class="segs" id="memSeg" style="width:150px;flex:none"><button type="button" data-v="auto" data-t="mem_auto">Auto</button><button type="button" data-v="manual" data-t="mem_manual">Manual</button></div><input class="input" name="manual_memory" id="cManual" placeholder="7424M"></div></div>
       <div class="setrow"><div class="d"><span data-t="cfg_ctx">Context length (96K fits comfortably in 7.4G budget with ~5.8–6.0 GB peak RAM)</span><br><code>--max-context</code></div>
         <div class="ctl"><input class="input" name="context" id="cContext" list="ctxList"><datalist id="ctxList"></datalist></div></div>
+      <div class="setrow"><div class="d"><span data-t="cfg_slots">Concurrent slots (default 1 for 16GB Mac; set 2 or 4 for parallel agents sharing prefix cache)</span><br><code>--max-concurrent-requests</code></div>
+        <div class="ctl"><input class="input" type="number" min="1" max="64" step="1" name="max_concurrent" id="cSlots" list="slotList" placeholder="1"><datalist id="slotList"><option value="1"><option value="2"><option value="4"><option value="8"></datalist></div></div>
       <div class="setrow"><div class="d"><span data-t="cfg_vision">Vision input (off saves ~860 MiB for more resident experts)</span><br><code>--language-only / --mmproj</code></div>
         <div class="ctl"><select class="input" name="vision" id="cVision"><option value="0" data-t="vis_off">Off (text-only, recommended)</option><option value="1" data-t="vis_on">On (enable vision)</option></select></div></div>
       <div class="setrow" id="mmprojRow"><div class="d"><span data-t="cfg_mmproj">Local mmproj GGUF path (optional when Vision is on)</span><br><code>--mmproj</code><div class="pick-note" id="mmprojNote"></div></div>
@@ -874,6 +876,7 @@ const I18N = {
     cfg_mem: "Memory budget: Auto sizes to macOS reclaimable headroom and steps down by 256 MiB if refused",
     mem_auto: "Auto", mem_manual: "Manual",
     cfg_ctx: "Context length (96K fits comfortably in 7.4G budget with ~5.8–6.0 GB peak RAM)",
+    cfg_slots: "Concurrent slots (default 1 for 16GB Mac; set 2 or 4 for parallel agents sharing prefix cache)",
     cfg_vision: "Vision input (Off saves ~860 MiB for more resident experts)",
     vis_off: "Off (text-only, recommended)", vis_on: "On (enable vision)",
     cfg_mmproj: "Local mmproj GGUF path (optional when Vision is on)",
@@ -1065,6 +1068,7 @@ const I18N = {
     cfg_mem: "内存预算：自动模式按 macOS 当前可腾出内存计算，若被拒则按 256 MiB 阶梯下调",
     mem_auto: "自动", mem_manual: "手动",
     cfg_ctx: "上下文长度（7.4G 预算即可稳跑 96K，实际峰值占用仅 ~5.8–6.0 GB）",
+    cfg_slots: "并发槽位数（16GB 推荐默认 1；多 Agent / 子任务并行且共用前缀时可调为 2 或 4）",
     cfg_vision: "视觉输入（日常纯文本建议关闭，可省约 860 MiB 给专家缓存）",
     vis_off: "关（纯文本，推荐）", vis_on: "开（支持看图）",
     cfg_mmproj: "本地 mmproj 路径（开启视觉时可选填写）",
@@ -2014,7 +2018,7 @@ function fillCfg() {
   $("cKvFmt").value = s.kv_format || "int8";
   $("cPcache").value = s.persistent_cache === false ? "0" : "1";
   $("cVision").value = s.vision ? "1" : "0"; $("cMmproj").value = s.mmproj || "";
-  $("cContext").value = s.context; $("cHost").value = s.host || "127.0.0.1"; $("cPort").value = s.port; $("cApiKey").value = s.api_key || ""; $("cManual").value = s.manual_memory;
+  $("cContext").value = s.context; $("cSlots").value = String(s.max_concurrent ?? 1); $("cHost").value = s.host || "127.0.0.1"; $("cPort").value = s.port; $("cApiKey").value = s.api_key || ""; $("cManual").value = s.manual_memory;
   $("cEffort").value = s.default_effort || ""; $("cBudget").value = s.thinking_budget || ""; $("cIdle").value = s.idle_release || "";
   memMode = s.memory === "auto" ? "auto" : "manual";
   syncMemSeg(); syncDeltaSeg(); syncHostSeg(); syncVisionRow(); cfgDirty = false;
@@ -2043,7 +2047,7 @@ function cfgBody() {
     kv_format: $("cKvFmt").value || "int8",
     persistent_cache: $("cPcache").value === "1",
     memory: memMode, manual_memory: $("cManual").value.trim(),
-    context: $("cContext").value.trim().toUpperCase(), host: $("cHost").value.trim() || "127.0.0.1", port: Number($("cPort").value), api_key: $("cApiKey").value.trim(),
+    context: $("cContext").value.trim().toUpperCase(), max_concurrent: Math.max(1, Math.min(64, Number($("cSlots").value) || 1)), host: $("cHost").value.trim() || "127.0.0.1", port: Number($("cPort").value), api_key: $("cApiKey").value.trim(),
     default_effort: $("cEffort").value, thinking_budget: $("cBudget").value.trim(), idle_release: $("cIdle").value.trim(),
   };
 }
